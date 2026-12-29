@@ -1,0 +1,370 @@
+name: Build Android APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Create Flutter project
+        run: |
+          flutter create --org com.aong9 --project-name super_karaoke --platforms=android .
+          sed -i 's/android:label="super_karaoke"/android:label="9aongSuperKaraoke"/' android/app/src/main/AndroidManifest.xml
+          flutter pub add file_picker audioplayers video_player webview_flutter
+      - name: Set app icon
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
+          IMG=$(ls icon.png icon.jpg icon.jpeg inbound*.jpg inbound*.jpeg inbound*.png *.jpg *.png 2>/dev/null | head -n 1)
+          echo "Using icon image: $IMG"
+          mkdir -p assets
+          cp "$IMG" assets/icon.jpg
+          sed -i '/^flutter:/a\  assets:\n    - assets/icon.jpg' pubspec.yaml
+          rm -rf android/app/src/main/res/mipmap-anydpi-v26
+          for pair in "mdpi 48" "hdpi 72" "xhdpi 96" "xxhdpi 144" "xxxhdpi 192"; do
+            set -- $pair
+            mkdir -p android/app/src/main/res/mipmap-$1
+            convert "$IMG" -resize ${2}x${2}^ -gravity center -extent ${2}x${2} android/app/src/main/res/mipmap-$1/ic_launcher.png
+          done
+      - name: Write karaoke screen
+        run: |
+          cat > lib/main.dart <<'DART'
+          import 'dart:async';
+          import 'dart:convert';
+          import 'dart:io';
+          import 'dart:math';
+          import 'dart:typed_data';
+          import 'package:flutter/material.dart';
+          import 'package:file_picker/file_picker.dart';
+          import 'package:audioplayers/audioplayers.dart';
+          import 'package:video_player/video_player.dart';
+          import 'package:webview_flutter/webview_flutter.dart';
+          const bg = Color(0xFF0B1016);
+          const panel = Color(0xFF161E28);
+          const mint = Color(0xFF2EE6A8);
+          void main() => runApp(const SuperKaraokeApp());
+          class SuperKaraokeApp extends StatelessWidget {
+            const SuperKaraokeApp({super.key});
+            @override
+            Widget build(BuildContext context) => MaterialApp(
+              debugShowCheckedModeBanner: false,
+              theme: ThemeData.dark(useMaterial3: true).copyWith(scaffoldBackgroundColor: bg),
+              home: const HomePage(),
+            );
+          }
+          class MixerPage extends StatefulWidget {
+            final String title;
+            const MixerPage({super.key, required this.title});
+            @override
+            State<MixerPage> createState() => _MixerPageState();
+          }
+          class _MixerPageState extends State<MixerPage> {
+            final volumes = List<double>.filled(128, 0);
+            final mutes = List<bool>.filled(128, false);
+            final solos = List<bool>.filled(128, false);
+            final presets = ['0. ทั่วไป','1. ลูกทุ่ง','2. ลูกกรุง','3. เพื่อชีวิต','4. ยุค 60','5. สตริง','6. ร็อค','7. รีมิกซ์','8. สามช่า','9. แจ๊ส'];
+            final instruments = [
+              ['🎤','Vocal'],['🎹','Piano'],['🎼','Chromatic'],['🎹','Organ'],['🪗','Accordion'],
+              ['🎸','Bass'],['🎸','Nylon'],['🎸','Steel'],['🎸','Jazz'],['🎸','Clean'],
+              ['🎸','Overdrive'],['🎺','Trumpet'],['🎷','Sax'],['🎻','Strings'],['🥁','Drums'],['🪘','Percussion'],
+            ];
+            @override
+            Widget build(BuildContext context) => Scaffold(
+              backgroundColor: bg,
+              appBar: AppBar(backgroundColor: bg, title: Text(widget.title),
+                actions: [TextButton(onPressed: () => Navigator.pop(context), child: const Text('ซ่อนมิกเซอร์'))]),
+              body: Column(children: [
+                Row(children: [
+                  const SizedBox(width: 12),
+                  const Chip(label: Text('เปิด'), backgroundColor: mint),
+                  const SizedBox(width: 8),
+                  const Chip(label: Text('แสดง: ทุกช่อง')),
+                  const SizedBox(width: 8),
+                  OutlinedButton(onPressed: () => setState(() {
+                    for (int i = 0; i < 128; i++) { volumes[i] = 0; mutes[i] = false; solos[i] = false; }
+                  }), child: const Text('รีเซ็ต')),
+                ]),
+                SizedBox(height: 48, child: ListView.builder(scrollDirection: Axis.horizontal, itemCount: presets.length,
+                  itemBuilder: (c, i) => Padding(padding: const EdgeInsets.all(5),
+                    child: Chip(label: Text(presets[i]), backgroundColor: i == 0 ? Colors.cyan : panel)))),
+                Expanded(child: ListView.builder(scrollDirection: Axis.horizontal, itemCount: 128,
+                  itemBuilder: (c, i) {
+                    final ins = instruments[i % instruments.length];
+                    return Container(width: 92, margin: const EdgeInsets.all(5), padding: const EdgeInsets.all(7),
+                      decoration: BoxDecoration(color: panel, borderRadius: BorderRadius.circular(14)),
+                      child: Column(children: [
+                        Text(ins[0], style: const TextStyle(fontSize: 38)),
+                        Text(ins[1], style: const TextStyle(fontSize: 12)),
+                        Text('ช่อง ${i + 1}', style: const TextStyle(color: Colors.white54, fontSize: 11)),
+                        Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                          InkWell(onTap: () => setState(() => mutes[i] = !mutes[i]),
+                            child: Container(padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                              color: mutes[i] ? Colors.red : Colors.grey.shade800, child: const Text('M'))),
+                          const SizedBox(width: 3),
+                          InkWell(onTap: () => setState(() => solos[i] = !solos[i]),
+                            child: Container(padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                              color: solos[i] ? Colors.amber : Colors.grey.shade800, child: const Text('S'))),
+                          const SizedBox(width: 3),
+                          Container(padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                            color: Colors.grey.shade800, child: const Text('FX')),
+                        ]),
+                        Expanded(child: RotatedBox(quarterTurns: 3,
+                          child: Slider(value: volumes[i], min: -60, max: 12, activeColor: mint,
+                            onChanged: (v) => setState(() => volumes[i] = v)))),
+                        Text('${volumes[i].round()} dB', style: const TextStyle(color: mint)),
+                      ]));
+                  })),
+              ]),
+            );
+          }
+          class MidiNote {
+            int startTick, endTick, pitch, velocity, channel, program;
+            MidiNote(this.startTick, this.endTick, this.pitch, this.velocity, this.channel, this.program);
+          }
+          class HomePage extends StatefulWidget {
+            const HomePage({super.key});
+            @override
+            State<HomePage> createState() => _HomePageState();
+          }
+          class _HomePageState extends State<HomePage> {
+            final player = AudioPlayer();
+            final youtubeLink = TextEditingController();
+            VideoPlayerController? video;
+            WebViewController? ytWeb;
+            String youtubeId = '';
+            bool playing = false, hasSong = false, isVideo = false, isYoutube = false;
+            bool showChord = true, scoreMode = false, micOn = true, fullscreen = false;
+            String songName = '9aongSuperKaraoke V.1';
+            String currentPath = '';
+            String plainLyrics = '';
+            String status = 'เลือกเพลงจากแถบเครื่องมือด้านบน';
+            String soundFontName = 'ซาวด์ฟอนต์ทั่วไป';
+            String backgroundPath = '';
+            String mainFolder = 'ยังไม่ได้ตั้งโฟลเดอร์หลัก';
+            String vocalMode = 'ตัดออก';
+            String micPreset = 'ปกติ';
+            int score = 0;
+            int queueIndex = -1;
+            int delayMs = 0;
+            Color lyricColor = const Color(0xFFEFb905);
+            Color sungColor = const Color(0xFFFB06CA);
+            double outline = 2;
+            List<MapEntry<int, String>> synced = [];
+            List<MapEntry<String, String>> queue = [];
+            Set<String> favorites = {};
+            Duration position = Duration.zero, duration = Duration.zero;
+            double keyShift = 0, tempo = 100, music = 72, mic = 80, echo = 40, balance = -50;
+            @override
+            void initState() {
+              super.initState();
+              player.onPositionChanged.listen((p) { if (mounted && !isVideo) setState(() => position = p); });
+              player.onDurationChanged.listen((d) { if (mounted && !isVideo) setState(() => duration = d); });
+              player.onPlayerComplete.listen((_) {
+                if (mounted) setState(() { playing = false; position = Duration.zero; if (scoreMode) score = 80 + Random().nextInt(21); });
+              });
+            }
+            String fmt(Duration d) => '${d.inMinutes}:${(d.inSeconds % 60).toString().padLeft(2, '0')}';
+            String decodeThai(List<int> b) {
+              try {
+                final u = utf8.decode(b);
+                if (u.contains('[STRIPPED 3 bytes]')) throw Exception();
+                return u;
+              } catch (_) {
+                return String.fromCharCodes(b.map((c) => c >= 0xA1 && c <= 0xFB ? 0x0E01 + (c - 0xA1) : c));
+              }
+            }
+            String decodeText(List<int> b, int enc) {
+              try {
+                String s;
+                if (enc == 3) {
+                  s = utf8.decode(b, allowMalformed: true);
+                } else if (enc == 0) {
+                  s = decodeThai(b);
+                } else {
+                  bool le = enc == 1; int start = 0;
+                  if (b.length >= 2 && b[0] == 0xFF && b[1] == 0xFE) { le = true; start = 2; }
+                  if (b.length >= 2 && b[0] == 0xFE && b[1] == 0xFF) { le = false; start = 2; }
+                  final units = <int>[];
+                  for (int i = start; i + 1 < b.length; i += 2) {
+                    units.add(le ? b[i] | (b[i + 1] << 8) : (b[i] << 8) | b[i + 1]);
+                  }
+                  s = String.fromCharCodes(units);
+                }
+                return s.replaceAll('\u0000', '').trim();
+              } catch (_) { return ''; }
+            }
+            int skipDescriptor(Uint8List d, int pos, int enc) {
+              if (enc == 1 || enc == 2) {
+                while (pos + 1 < d.length && !(d[pos] == 0 && d[pos + 1] == 0)) pos += 2;
+                return pos + 2;
+              }
+              while (pos < d.length && d[pos] != 0) pos++;
+              return pos + 1;
+            }
+            void parseFrame(String id, Uint8List data) {
+              if (data.isEmpty || data[0] > 3) return;
+              final enc = data[0];
+              if ((id == 'USLT' || id == 'COMM' || id == 'TXXX') && plainLyrics.isEmpty) {
+                final start = skipDescriptor(data, id == 'TXXX' ? 1 : 4, enc);
+                if (start < data.length) {
+                  final t = decodeText(data.sublist(start), enc);
+                  if (t.length > 20) plainLyrics = t;
+                }
+              }
+              if (id == 'SYLT' && synced.isEmpty && data.length > 6) {
+                int pos = skipDescriptor(data, 6, enc);
+                final found = <MapEntry<int, String>>[];
+                while (pos < data.length) {
+                  final textStart = pos;
+                  pos = skipDescriptor(data, pos, enc);
+                  if (pos + 4 > data.length) break;
+                  final end = pos - ((enc == 1 || enc == 2) ? 2 : 1);
+                  final text = end > textStart ? decodeText(data.sublist(textStart, end), enc) : '';
+                  final time = (data[pos] << 24) | (data[pos + 1] << 16) | (data[pos + 2] << 8) | data[pos + 3];
+                  pos += 4;
+                  if (text.isNotEmpty) found.add(MapEntry(time, text));
+                }
+                if (found.isNotEmpty) synced = found;
+              }
+            }
+            Future<void> readLyrics(String path) async {
+              plainLyrics = ''; synced = [];
+              try {
+                final bytes = await File(path).readAsBytes();
+                for (final marker in ['SYLT','USLT','COMM','TXXX']) {
+                  final m = marker.codeUnits;
+                  for (int i = 0; i + 10 < bytes.length; i++) {
+                    if (bytes[i] == m[0] && bytes[i + 1] == m[1] && bytes[i + 2] == m[2] && bytes[i + 3] == m[3]) {
+                      int size = (bytes[i + 4] << 24) | (bytes[i + 5] << 16) | (bytes[i + 6] << 8) | bytes[i + 7];
+                      if (size <= 0 || size > 500000 || i + 10 + size > bytes.length) {
+                        size = (bytes[i + 4] << 21) | (bytes[i + 5] << 14) | (bytes[i + 6] << 7) | bytes[i + 7];
+                      }
+                      if (size > 0 && size <= 500000 && i + 10 + size <= bytes.length) {
+                        parseFrame(marker, Uint8List.fromList(bytes.sublist(i + 10, i + 10 + size)));
+                      }
+                      break;
+                    }
+                  }
+                }
+              } catch (_) {}
+              status = synced.isNotEmpty ? 'พบเนื้อร้องวิ่งตามเพลง ${synced.length} บรรทัด'
+                  : plainLyrics.isNotEmpty ? 'พบเนื้อร้องในไฟล์เพลง' : 'ไม่พบเนื้อร้องในไฟล์นี้';
+            }
+            String get lyricNow {
+              final progress = duration.inMilliseconds == 0 ? 0.0 : position.inMilliseconds / duration.inMilliseconds;
+              if (synced.isNotEmpty) {
+                final lastTime = synced.last.key.toDouble();
+                final now = (duration.inMilliseconds > 0 && lastTime < duration.inMilliseconds / 2)
+                    ? progress * lastTime : position.inMilliseconds.toDouble();
+                int idx = 0;
+                for (int i = 0; i < synced.length; i++) {
+                  if (synced[i].key <= now) idx = i;
+                }
+                final next = idx + 1 < synced.length ? synced[idx + 1].value : '';
+                return next.isEmpty ? synced[idx].value : '${synced[idx].value}\n$next';
+              }
+              if (plainLyrics.isNotEmpty) {
+                final lines = plainLyrics.split('\n').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+                if (lines.isEmpty) return plainLyrics;
+                int start = (progress * lines.length).floor().clamp(0, lines.length - 1);
+                return lines.skip(start).take(4).join('\n');
+              }
+              return '';
+            }
+            Future<void> applySettings() async {
+              balance = vocalMode == 'ปกติ' ? 0 : -50;
+              if (isVideo) {
+                await video?.setVolume(music / 100);
+                await video?.setPlaybackSpeed(tempo / 100);
+              } else if (!isYoutube) {
+                await player.setVolume(music / 100);
+                await player.setBalance(isMidi(currentPath) ? 0 : balance / 50);
+                await player.setPlaybackRate(isMidi(currentPath) ? 1 : tempo / 100 * pow(2, keyShift / 12).toDouble());
+              }
+            }
+            void stopYoutube() { ytWeb?.loadRequest(Uri.parse('about:blank')); }
+            bool isMidi(String p) {
+              final s = p.toLowerCase();
+              return s.endsWith('.emk') || s.endsWith('.kar') || s.endsWith('.ncn') || s.endsWith('.hnk') || s.endsWith('.mid') || s.endsWith('.midi');
+            }
+            Future<void> playAudioFile(String path, String name) async {
+              await video?.pause(); stopYoutube();
+              await readLyrics(path);
+              setState(() { songName = name; currentPath = path; hasSong = true; isVideo = false; isYoutube = false; position = Duration.zero; score = 0; });
+              await player.play(DeviceFileSource(path));
+              await applySettings();
+              setState(() => playing = true);
+            }
+            Uint8List? extractMidi(Uint8List bytes) {
+              int findMThd(Uint8List b) {
+                for (int i = 0; i + 4 <= b.length; i++) {
+                  if (b[i] == 0x4D && b[i + 1] == 0x54 && b[i + 2] == 0x68 && b[i + 3] == 0x64) return i;
+                }
+                return -1;
+              }
+              final at = findMThd(bytes);
+              if (at >= 0) return Uint8List.fromList(bytes.sublist(at));
+              for (int key = 1; key < 256; key++) {
+                final decoded = Uint8List.fromList(bytes.map((b) => b ^ key).toList());
+                final p = findMThd(decoded);
+                if (p >= 0 && p < 4096) return Uint8List.fromList(decoded.sublist(p));
+              }
+              for (int key = 1; key < 256; key++) {
+                final decoded = Uint8List.fromList(bytes.map((b) => (b - key) & 0xFF).toList());
+                final p = findMThd(decoded);
+                if (p >= 0 && p < 4096) return Uint8List.fromList(decoded.sublist(p));
+              }
+              return null;
+            }
+            Future<void> playMidiFile(String path, String name) async {
+              await video?.pause(); stopYoutube(); await player.stop();
+              setState(() { songName = name; currentPath = path; hasSong = true; isVideo = false; isYoutube = false; position = Duration.zero; score = 0; status = 'กำลังสังเคราะห์เสียงมิดี้ รอสักครู่...'; });
+              try {
+                final raw = await File(path).readAsBytes();
+                final data = extractMidi(raw);
+                if (data == null || data.length < 14) {
+                  setState(() => status = 'ไฟล์นี้เข้ารหัสแบบพิเศษ ยังถอดเนื้อเพลงมิดี้ไม่ได้');
+                  return;
+                }
+                int u16(int o) => (data[o] << 8) | data[o + 1];
+                int u32(int o) => (data[o] << 24) | (data[o + 1] << 16) | (data[o + 2] << 8) | data[o + 3];
+                final division = u16(12);
+                final ticksPerQuarter = division & 0x8000 != 0 ? 480 : division;
+                final notes = <MidiNote>[];
+                final tempos = <MapEntry<int, int>>[const MapEntry(0, 500000)];
+                final lyricEvents = <MapEntry<int, String>>[];
+                final programs = List<int>.filled(16, 0);
+                int offset = 14;
+                while (offset + 8 <= data.length) {
+                  final chunkId = String.fromCharCodes(data.sublist(offset, offset + 4));
+                  final chunkSize = u32(offset + 4);
+                  final chunkStart = offset + 8;
+                  final chunkEnd = min(data.length, chunkStart + chunkSize);
+                  if (chunkId == 'MTrk') {
+                    int pos = chunkStart;
+                    int tick = 0;
+                    int running = 0;
+                    final active = <String, MidiNote>{};
+                    int readVlq() {
+                      int value = 0;
+                      while (pos < chunkEnd) {
+                        final b = data[pos++];
+                        value = (value << 7) | (b & 0x7F);
+                        if (b & 0x80 == 0) break;
+                      }
+                      return value;
+                    }
+                    while (pos < chunkEnd) {
+                      tick += readVlq();
+                      if (pos >= chunkEnd) break;
+                      int statusByte = data[pos];
+                      if (statusByte & 0x80 != 0) { pos++; running = statusByte; } else { statusByte = running; }
+                      if (statusByte == 0xFF) {
+                        if (pos >= chunkEnd) break;
+                        final type = data[pos++];
+                        final len = readVlq();
+              
